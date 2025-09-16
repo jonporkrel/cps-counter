@@ -1,0 +1,206 @@
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "MobileCPS_Smooth"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
+screenGui.IgnoreGuiInset = true
+
+local frame = Instance.new("Frame")
+frame.Name = "CPSFrame"
+frame.AnchorPoint = Vector2.new(0, 0)
+frame.Position = UDim2.new(0, 8, 0, 8)
+frame.Size = UDim2.new(0, 170, 0, 72)
+frame.BackgroundTransparency = 0.18
+frame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+frame.BorderSizePixel = 0
+frame.Parent = screenGui
+frame.Active = true
+
+local uiCorner = Instance.new("UICorner", frame)
+uiCorner.CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Name = "Title"
+title.Size = UDim2.new(1, -12, 0, 20)
+title.Position = UDim2.new(0, 6, 0, 6)
+title.BackgroundTransparency = 1
+title.Text = "CPS"
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.Font = Enum.Font.SourceSansSemibold
+title.TextSize = 18
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = frame
+
+local cpsLabel = Instance.new("TextLabel")
+cpsLabel.Name = "CPSLabel"
+cpsLabel.Size = UDim2.new(1, -12, 0, 34)
+cpsLabel.Position = UDim2.new(0, 6, 0, 30)
+cpsLabel.BackgroundTransparency = 1
+cpsLabel.Text = "0.00 CPS  ·  peak: 0  ·  total: 0"
+cpsLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+cpsLabel.Font = Enum.Font.SourceSansBold
+cpsLabel.TextSize = 15
+cpsLabel.TextXAlignment = Enum.TextXAlignment.Left
+cpsLabel.Parent = frame
+
+local resetBtn = Instance.new("TextButton")
+resetBtn.Name = "Reset"
+resetBtn.Size = UDim2.new(0, 44, 0, 26)
+resetBtn.Position = UDim2.new(1, -50, 0, 6)
+resetBtn.AnchorPoint = Vector2.new(0, 0)
+resetBtn.BackgroundTransparency = 0.12
+resetBtn.BackgroundColor3 = Color3.fromRGB(170, 170, 170)
+resetBtn.Text = "Reset"
+resetBtn.Font = Enum.Font.SourceSans
+resetBtn.TextSize = 13
+resetBtn.Parent = frame
+local resetCorner = Instance.new("UICorner", resetBtn)
+resetCorner.CornerRadius = UDim.new(0, 6)
+
+local WINDOW = 0.8
+local UPDATE_INTERVAL = 0.04
+local EMA_ALPHA = 0.20
+local DECAY_RATE = 1.0
+local PEAK_HOLD = 1.4
+
+local clicks = {}
+local totalClicks = 0
+local rawCPS = 0
+local smoothCPS = 0
+local peak = 0
+local peakTimestamp = 0
+local lastClickTime = 0
+
+local function recordClick(n)
+    n = n or 1
+    local now = tick()
+    for i = 1, n do
+        table.insert(clicks, now)
+    end
+    totalClicks = totalClicks + n
+    lastClickTime = now
+end
+
+local function resetData()
+    clicks = {}
+    totalClicks = 0
+    rawCPS = 0
+    smoothCPS = 0
+    peak = 0
+    peakTimestamp = 0
+    lastClickTime = 0
+    cpsLabel.Text = "0.00 CPS  ·  peak: 0  ·  total: 0"
+end
+
+resetBtn.MouseButton1Click:Connect(resetData)
+resetBtn.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch then
+        resetData()
+    end
+end)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        recordClick(1)
+    end
+end)
+
+if UserInputService.TouchTap then
+    UserInputService.TouchTap:Connect(function(touches, processed)
+        if processed then return end
+        recordClick(#touches)
+    end)
+end
+
+frame.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        recordClick(1)
+    end
+end)
+
+local acc = 0
+RunService.Heartbeat:Connect(function(dt)
+    acc = acc + dt
+    if acc < UPDATE_INTERVAL then return end
+    acc = 0
+
+    local now = tick()
+
+    local cutoff = now - WINDOW
+    local i = 1
+    while i <= #clicks do
+        if clicks[i] < cutoff then
+            table.remove(clicks, i)
+        else
+            i = i + 1
+        end
+    end
+
+    rawCPS = (#clicks) / WINDOW
+
+    smoothCPS = smoothCPS * (1 - EMA_ALPHA) + rawCPS * EMA_ALPHA
+
+    if rawCPS <= 0.0001 then
+        smoothCPS = smoothCPS * math.exp(-DECAY_RATE * dt)
+        if smoothCPS < 0.01 then smoothCPS = 0 end
+    end
+
+    if smoothCPS > peak then
+        peak = math.ceil(smoothCPS)
+        peakTimestamp = now
+    else
+        if now - peakTimestamp > PEAK_HOLD then
+            if peak > math.ceil(smoothCPS) then
+                peak = math.max(math.ceil(smoothCPS), peak - 1)
+            end
+        end
+    end
+
+    cpsLabel.Text = string.format("%.2f CPS  ·  peak: %d  ·  total: %d", smoothCPS, peak, totalClicks)
+end)
+
+local dragging = false
+local dragStart = Vector2.new()
+local startPos = UDim2.new()
+frame.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = Vector2.new(input.Position.X, input.Position.Y)
+        startPos = frame.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+frame.InputChanged:Connect(function(input)
+    if (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) and dragging then
+        local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStart
+        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end)
+
+local function adjustForScreen()
+    local screenSize = playerGui.AbsoluteSize
+    if screenSize.X < 400 then
+        frame.Size = UDim2.new(0, 140, 0, 60)
+        cpsLabel.TextSize = 14
+        title.TextSize = 16
+    else
+        frame.Size = UDim2.new(0, 170, 0, 72)
+        cpsLabel.TextSize = 15
+        title.TextSize = 18
+    end
+end
+
+playerGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(adjustForScreen)
+adjustForScreen()
